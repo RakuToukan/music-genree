@@ -1,5 +1,7 @@
 """Estimate tempo and loudness from a 60-second audio clip of a YouTube video."""
 import os
+import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -13,7 +15,36 @@ from yt_dlp.utils import download_range_func
 SAMPLE_RATE = 22050
 CLIP_SECONDS = 60
 CLIP_OFFSET = 30  # skip intros when the song is long enough
-FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def _find_ffmpeg():
+    """Return a runnable ffmpeg path: the system one if installed (packages.txt on Streamlit Cloud),
+    otherwise the binary bundled with imageio-ffmpeg, made executable and exposed under the name
+    "ffmpeg" so yt-dlp recognises it."""
+    candidates = [shutil.which("ffmpeg")]
+    try:
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        os.chmod(bundled, os.stat(bundled).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        folder = os.path.join(tempfile.gettempdir(), "karakter-musik-ffmpeg")
+        os.makedirs(folder, exist_ok=True)
+        alias = os.path.join(folder, "ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+        if not os.path.exists(alias):
+            shutil.copy2(bundled, alias)
+        candidates.append(alias)
+    except Exception:
+        pass
+    for path in candidates:
+        if not path:
+            continue
+        try:
+            subprocess.run([path, "-version"], capture_output=True, check=True, timeout=20)
+            return path
+        except Exception:
+            continue
+    return None
+
+
+FFMPEG = _find_ffmpeg()
 
 
 class ExtractionError(Exception):
@@ -22,6 +53,8 @@ class ExtractionError(Exception):
 
 def extract_tempo_loudness(video_url, duration_s=None):
     """Return (tempo in BPM, loudness in LUFS); raise ExtractionError with the reason on failure."""
+    if FFMPEG is None:
+        raise ExtractionError("ffmpeg tidak tersedia di server")
     start = CLIP_OFFSET if (duration_s or 0) > CLIP_OFFSET + CLIP_SECONDS else 0
     with tempfile.TemporaryDirectory() as tmp:
         try:
@@ -65,12 +98,15 @@ def _download_and_decode(video_url, folder, start):
     try:
         path = _download_audio(video_url, os.path.join(folder, "full"))
         return _decode(path, start, CLIP_SECONDS)
-    except Exception as err:
-        if "unavailable" in str(err).lower():
+    except Exception as first:
+        if "unavailable" in str(first).lower():
             raise
-    path = _download_audio(video_url, os.path.join(folder, "range"),
-                           clip=(start, start + CLIP_SECONDS))
-    return _decode(path, 0, CLIP_SECONDS)
+        try:
+            path = _download_audio(video_url, os.path.join(folder, "range"),
+                                   clip=(start, start + CLIP_SECONDS))
+            return _decode(path, 0, CLIP_SECONDS)
+        except Exception:
+            raise first  # the full-download error explains the failure better
 
 
 def _download_audio(video_url, folder, clip=None):

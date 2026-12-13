@@ -35,8 +35,9 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Aplikasi terbuka di http://localhost:8501. ffmpeg tidak perlu dipasang terpisah karena sudah
-disediakan paket `imageio-ffmpeg`.
+Aplikasi terbuka di http://localhost:8501. Aplikasi memakai ffmpeg sistem jika terpasang; jika tidak,
+dipakai ffmpeg bawaan paket `imageio-ffmpeg`. Di Streamlit Cloud, ffmpeg sistem dipasang lewat
+`packages.txt`.
 
 ## Memperbarui model
 
