@@ -5,7 +5,8 @@ import streamlit as st
 
 from src.audio_features import extract_tempo_loudness
 from src.matching import MATCH_THRESHOLD, TrackMatcher
-from src.playlist import MAX_VIDEOS, PlaylistError, fetch_playlist
+from src import ui
+from src.playlist import MAX_VIDEOS, PlaylistError, fetch_playlist, playlist_id
 from src.predict import (SOURCE_AUDIO_ONLY, SOURCE_ONLINE, build_feature_table, character_label,
                          extraction_error, load_bundle, predict_genres)
 from src.reccobeats import find_track_features
@@ -53,111 +54,123 @@ def youtube_api_key():
 
 
 bundle, audio_bundle, matcher = load_resources()
+GENRES = bundle["genres"]
+CHARACTER_COLORS = {character_label(g): ui.CHARACTER_STYLE[g]["bar"] for g in GENRES}
+ui.inject_css()
 
 with st.sidebar:
-    st.header("Model")
-    for label, b in [("Model utama (10 fitur)", bundle),
-                     ("Model cadangan (3 fitur audio)", audio_bundle)]:
-        st.write(f"**{label}**  \n{b['name']}")
-        col1, col2 = st.columns(2)
-        col1.metric("Akurasi uji", f"{b['test_accuracy']:.3f}")
-        col2.metric("Macro-F1 uji", f"{b['test_macro_f1']:.3f}")
-    st.write("**Label karakter**")
-    st.markdown("\n".join(f"- {character_label(g)} ← {g}" for g in bundle["genres"]))
-
-    st.header("Pengaturan")
+    ui.sidebar(bundle, GENRES)
     use_online = st.toggle(
         "Cari fitur di ReccoBeats", value=True,
         help="Untuk lagu yang tidak ada di dataset, 10 fitur diambil dari API ReccoBeats "
              "(tanpa API key, skala sama dengan Spotify).",
     )
     use_audio = st.toggle(
-        "Ekstraksi tempo dan loudness dari audio", value=True,
-        help="Jika dimatikan, proses jauh lebih cepat: lagu dari dataset memakai tempo dan loudness "
-             "dataset, dan lagu yang tidak ditemukan di mana pun tidak bisa diproses.",
+        "Ekstraksi audio", value=True,
+        help="Tempo dan loudness dihitung dari audio YouTube. Jika dimatikan, proses jauh lebih cepat, "
+             "tetapi lagu yang tidak ditemukan di mana pun tidak bisa diproses.",
     )
-    limit = st.number_input("Maksimal video diproses", 1, MAX_VIDEOS, 20)
+    limit = st.number_input("Maksimal video", 1, MAX_VIDEOS, 20,
+                            help="Jumlah video yang akan dianalisis.")
+    st.caption("Jumlah video yang akan dianalisis.")
 
-st.title("Pengelompok Karakter Musik dari Playlist YouTube")
-st.caption(
-    "Tempel link playlist YouTube. Setiap lagu diberi label karakter dari genre terdekatnya "
-    "(classical, grindcore, atau salsa), ditambah mood dari valence dan energy. Fitur diambil dari "
-    "Spotify Tracks Dataset atau ReccoBeats. Aplikasi ini hanya untuk keperluan akademik."
-)
 
-url = st.text_input("Link playlist YouTube", placeholder="https://www.youtube.com/playlist?list=...")
+def reset():
+    for key in ("table", "failed", "error"):
+        st.session_state.pop(key, None)
 
-if st.button("Proses", type="primary", disabled=not url.strip()):
-    progress = st.progress(0.0, text="Membaca playlist...")
+
+ui.hero()
+col_input, col_button = st.columns([5, 1], vertical_alignment="bottom")
+url = col_input.text_input("Link playlist YouTube",
+                           placeholder="https://www.youtube.com/playlist?list=...").strip()
+clicked = col_button.button("Proses", type="primary", disabled=not url, use_container_width=True)
+
+if clicked and not playlist_id(url):
+    ui.html(f'<p style="color:#B91C1C;font-size:.85rem;margin:-.5rem 0 0">{ui.icon("alert", "#B91C1C", 16)} '
+            'Link tidak valid. Masukkan link playlist YouTube yang berisi parameter <code>list=</code>.</p>')
+    clicked = False
+
+if clicked:
+    reset()
+    status = st.empty()
+    bar = st.progress(0.0)
+    placeholder = st.empty()
+    status.markdown(ui.progress_card("Membaca playlist..."), unsafe_allow_html=True)
+    with placeholder.container():
+        ui.section("Hasil analisis", "Hasil akan muncul setelah semua video selesai diproses.")
+        ui.html(ui.skeletons(2))
     try:
-        videos = fetch_playlist(url.strip(), int(limit), youtube_api_key())
+        videos = fetch_playlist(url, int(limit), youtube_api_key())
     except PlaylistError as err:
-        progress.empty()
-        st.error(str(err))
-        st.stop()
+        st.session_state["error"] = str(err)
+    else:
+        def show_progress(i, total, title):
+            status.markdown(ui.progress_card(f"Memproses {i}/{total}: {title}"), unsafe_allow_html=True)
+            bar.progress(i / total, text=f"{i / total:.0%} selesai")
 
-    def show_progress(i, total, title):
-        progress.progress(i / total, text=f"Memproses {i}/{total}: {title}")
-
-    table, failed = build_feature_table(
-        videos, matcher, cached_extract if use_audio else skip_extract,
-        lookup_online=lookup_online if use_online else None, on_progress=show_progress,
-    )
-    progress.empty()
-    st.session_state["table"] = table
-    st.session_state["failed"] = failed
+        table, failed = build_feature_table(
+            videos, matcher, cached_extract if use_audio else skip_extract,
+            lookup_online=lookup_online if use_online else None, on_progress=show_progress,
+        )
+        st.session_state["table"], st.session_state["failed"] = table, failed
+        if table.empty:
+            st.session_state["error"] = "Periksa link atau pengaturan fitur, lalu coba lagi."
+    status.empty(); bar.empty(); placeholder.empty()
 
 table = st.session_state.get("table")
-if table is not None:
+error_text = st.session_state.get("error")
+
+if error_text:
+    ui.banner("error", "Tidak ada lagu yang berhasil diproses", error_text)
+    if st.button("Coba lagi"):
+        reset()
+        st.rerun()
+    ui.section("Butuh bantuan?",
+               "Pastikan playlist bersifat publik dan berisi video musik yang dapat diakses.")
+
+elif table is None:
+    ui.section("Tiga karakter, satu playlist",
+               "Setiap lagu dikelompokkan berdasarkan ciri musiknya, dari genre yang paling mirip.")
+    ui.character_cards(GENRES)
+
+else:
     failed = st.session_state["failed"]
     total = len(table) + len(failed)
-
+    result = predict_genres(bundle, audio_bundle, table)
+    audio_only = int((result["sumber_fitur"] == SOURCE_AUDIO_ONLY).sum())
+    online = int((result["sumber_fitur"] == SOURCE_ONLINE).sum())
+    ui.banner("success", f"{len(result)} lagu berhasil diproses",
+              f"Dari {total} video • Dataset: {len(result) - online - audio_only} • "
+              f"ReccoBeats: {online} • Audio saja: {audio_only}")
     if failed:
-        st.warning(
-            f"{len(failed)} dari {total} lagu tidak bisa diproses: tidak ditemukan di dataset maupun "
-            "ReccoBeats, dan fitur audionya tidak tersedia (ekstraksi dimatikan atau gagal)."
-        )
-        with st.expander("Daftar lagu yang tidak bisa diproses"):
+        reasons = sorted({(r or "Tidak diketahui") for _, r in failed})
+        ui.banner("warning", f"{len(failed)} video tidak diproses", " • ".join(reasons[:3]))
+        with st.expander("Lihat rincian"):
             st.dataframe(
                 pd.DataFrame([{"Judul video": v.title, "Channel": v.channel,
-                               "Alasan": reason, "Link": v.url}
-                              for v, reason in failed]),
+                               "Alasan": reason, "Link": v.url} for v, reason in failed]),
                 column_config={"Link": st.column_config.LinkColumn(display_text="Buka")},
                 hide_index=True, use_container_width=True,
             )
-    if table.empty:
-        st.error("Tidak ada satu pun lagu di playlist ini yang bisa diproses.")
-        st.stop()
-
-    result = predict_genres(bundle, audio_bundle, table)
-    audio_only = (result["sumber_fitur"] == SOURCE_AUDIO_ONLY).sum()
-    online = (result["sumber_fitur"] == SOURCE_ONLINE).sum()
-    st.success(f"{len(result)} dari {total} lagu berhasil dikelompokkan "
-               f"({len(result) - online - audio_only} dari dataset, {online} dari ReccoBeats, "
-               f"{audio_only} hanya dari audio).")
     if audio_only:
-        st.info(
-            f"{audio_only} lagu tidak ditemukan di dataset maupun ReccoBeats, jadi diprediksi hanya dari "
-            f"tempo, loudness, dan durasi (akurasi uji model ini {audio_bundle['test_accuracy']:.3f}, "
-            f"lebih rendah dari model 10 fitur {bundle['test_accuracy']:.3f}). Mood lagu ini tidak "
-            "bisa dihitung."
-        )
+        ui.banner("info", f"{audio_only} lagu hanya diprediksi dari fitur audio",
+                  f"Tidak ditemukan di dataset maupun ReccoBeats; akurasi uji model 3 fitur "
+                  f"{audio_bundle['test_accuracy']:.3f} dan mood tidak bisa dihitung.")
 
-    chart_left, chart_right = st.columns(2)
-    with chart_left:
-        st.subheader("Karakter musik")
-        st.bar_chart(result["karakter"].value_counts(), horizontal=True)
-    with chart_right:
-        st.subheader("Mood (valence × energy)")
-        moods = result["mood"].dropna()
-        if moods.empty:
-            st.caption("Mood butuh valence dan energy, yang tidak tersedia untuk lagu-lagu ini.")
-        else:
-            st.bar_chart(moods.value_counts(), horizontal=True)
-            if len(moods) < len(result):
-                st.caption(f"{len(result) - len(moods)} lagu hanya punya fitur audio, jadi mood-nya "
-                           "tidak bisa dihitung.")
+    ui.section("Ringkasan playlist", f"Distribusi dari {len(result)} lagu yang berhasil dianalisis.")
+    left, right = st.columns(2)
+    char_counts = [(character_label(g), int((result["genre_prediksi"] == g).sum())) for g in GENRES]
+    left.markdown(ui.distribution_card("Karakter musik", char_counts, CHARACTER_COLORS),
+                  unsafe_allow_html=True)
+    moods = result["mood"].dropna()
+    mood_counts = [(m, int((moods == m).sum())) for m in ui.MOOD_COLOR]
+    right.markdown(ui.distribution_card("Mood", mood_counts, ui.MOOD_COLOR), unsafe_allow_html=True)
+    if len(moods) < len(result):
+        right.caption(f"{len(result) - len(moods)} lagu hanya punya fitur audio, jadi mood-nya tidak "
+                      "bisa dihitung.")
 
+    ui.section("Daftar lagu", "Hasil dikelompokkan menurut karakter musik.")
     columns = {
         "judul_video": "Judul video",
         "lagu_dikenali": "Lagu dikenali",
@@ -165,7 +178,6 @@ if table is not None:
         "mood": "Mood",
         "genre_prediksi": "Genre terdekat",
         "peluang": "Kemiripan",
-        "genre_dataset": "Genre di dataset",
         "sumber_fitur": "Sumber fitur",
         "url": "Link",
     }
@@ -176,31 +188,30 @@ if table is not None:
                  "dengan salah satu genre secara jelas."),
         "Link": st.column_config.LinkColumn(display_text="Buka"),
     }
-    groups = [g for g in bundle["genres"] if (result["genre_prediksi"] == g).any()]
-    labels = [f"{character_label(g)} ({(result['genre_prediksi'] == g).sum()})" for g in groups]
+    groups = [g for g in GENRES if (result["genre_prediksi"] == g).any()]
+    labels = [f"{ui.CHARACTER_STYLE[g]['name']}  {(result['genre_prediksi'] == g).sum()}" for g in groups]
     for tab, genre in zip(st.tabs(labels), groups):
         with tab:
             rows = result[result["genre_prediksi"] == genre].sort_values("peluang", ascending=False)
             st.dataframe(rows.reindex(columns=list(columns)).rename(columns=columns),
-                         column_config=column_config,
-                         hide_index=True, use_container_width=True)
+                         column_config=column_config, hide_index=True, use_container_width=True)
+            st.caption(f"Menampilkan {len(rows)} lagu {ui.CHARACTER_STYLE[genre]['name']}.")
 
     error = extraction_error(result)
-    st.subheader("Kualitas ekstraksi audio")
+    extracted = int((result["sumber_fitur"] == "ekstraksi + dataset").sum())
+    ui.section("Kualitas ekstraksi audio",
+               f"Selisih rata-rata (MAE) nilai ekstraksi terhadap nilai Spotify, dari {extracted} lagu "
+               "yang audionya berhasil diproses.")
     if error is None:
-        st.info("Tidak ada lagu dari dataset yang audionya berhasil diekstraksi, jadi selisihnya tidak bisa dihitung.")
+        ui.banner("info", "Belum ada data kualitas ekstraksi",
+                  "Tidak ada lagu dari dataset yang audionya berhasil diekstraksi.")
     else:
-        st.caption(
-            f"Selisih rata-rata (MAE) nilai ekstraksi terhadap nilai Spotify di dataset, "
-            f"dari {error['n']} lagu yang audionya berhasil diproses."
-        )
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Tempo", f"{error['tempo']:.1f} BPM")
-        c2.metric("Loudness", f"{error['loudness']:.2f} dB")
-        c3.metric("Durasi", f"{error['durasi_detik']:.1f} detik")
-        fallback = (result["sumber_fitur"] == "fitur dataset").sum()
-        if use_audio and fallback:
-            st.caption(f"{fallback} lagu gagal diekstraksi dan memakai tempo dan loudness dari dataset.")
+        for col, (label, value) in zip(st.columns(3), [
+            ("Audio diekstraksi", f"{error['n']} lagu"),
+            ("Selisih tempo", f"{error['tempo']:.1f} BPM"),
+            ("Selisih loudness", f"{error['loudness']:.2f} dB"),
+        ]):
+            col.markdown(ui.metric_card(label, value), unsafe_allow_html=True)
 
     reasons = pd.concat([result["alasan_gagal_ekstraksi"].dropna(),
                          pd.Series([r for _, r in failed if r and not r.startswith("Tidak ditemukan")],
@@ -214,14 +225,15 @@ if table is not None:
                            "YouTube memblokir alamat IP pusat data; jalankan aplikasi di komputer "
                            "sendiri agar ekstraksi audio berfungsi.")
 
+    st.write("")
     st.download_button(
         "Unduh hasil (CSV)",
         result.drop(columns=["tempo_dataset", "loudness_dataset", "duration_ms_dataset"],
-                    errors="ignore")
-              .to_csv(index=False).encode("utf-8"),
-        file_name="hasil_genre_playlist.csv", mime="text/csv",
+                    errors="ignore").to_csv(index=False).encode("utf-8"),
+        file_name="hasil_genre_playlist.csv", mime="text/csv", icon=":material/download:",
     )
 
+st.write("")
 with st.expander("Tentang aplikasi"):
     st.markdown(f"""
 **Sumber fitur.** Model membutuhkan 10 fitur audio Spotify. Untuk setiap video:
@@ -253,3 +265,5 @@ dengan judul sama). Tempo hasil librosa kadang setengah atau dua kali tempo sebe
 biasanya lebih rendah karena volumenya dinormalkan, dan video bisa berbeda versi dengan rekaman di
 Spotify.
 """)
+
+ui.footer()
