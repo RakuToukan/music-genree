@@ -7,13 +7,15 @@ atau salsa menggunakan model Random Forest terbaik dari Notebook 2.
 
 1. Judul, channel, dan durasi video dibaca dari playlist dengan `yt-dlp`.
 2. Judul dibersihkan lalu dicocokkan ke Spotify Tracks Dataset (`data/lookup.parquet`).
-   Lagu yang tidak ditemukan tidak diproses dan ditampilkan sebagai peringatan.
-3. Untuk lagu yang cocok:
+3. Untuk lagu yang cocok (model 10 fitur, `model/model_terbaik.joblib`):
    - `duration_ms` diambil dari durasi video;
    - `tempo` (librosa) dan `loudness` (LUFS, pyloudnorm) dihitung dari potongan audio 60 detik;
    - tujuh fitur lain diambil dari dataset.
    Jika ekstraksi audio gagal, tempo dan loudness memakai nilai dataset.
-4. Model memprediksi genre. Lagu dengan peluang di bawah ambang diberi label
+4. Lagu yang tidak ada di dataset diprediksi dengan model cadangan yang hanya memakai tempo,
+   loudness, dan durasi (`model/model_3fitur.joblib`). Lagu dilewati hanya jika tidak ada di
+   dataset dan audionya juga gagal diunduh.
+5. Model memprediksi genre. Lagu dengan peluang di bawah ambang diberi label
    "Tidak yakin / di luar 3 genre".
 
 ## Menjalankan di komputer sendiri
@@ -33,7 +35,7 @@ disediakan paket `imageio-ffmpeg`.
 ## Memperbarui model
 
 Jalankan ulang Notebook 2 sampai sel **Ekspor Model untuk Aplikasi Streamlit**, lalu salin
-`model_terbaik.joblib` ke `model/` dan `lookup.parquet` ke `data/`. Versi scikit-learn saat
+`model_terbaik.joblib` dan `model_3fitur.joblib` ke `model/` dan `lookup.parquet` ke `data/`. Versi scikit-learn saat
 menjalankan notebook harus sama dengan versi di `requirements.txt` (1.10.0). Jika berbeda, ubah
 versi di `requirements.txt` agar sama.
 
@@ -55,7 +57,9 @@ versi di `requirements.txt` agar sama.
 
 ## Batasan
 
-- Hanya lagu yang ada di Spotify Tracks Dataset yang bisa diproses.
+- Lagu yang tidak ada di dataset hanya diprediksi dari 3 fitur. Akurasi uji model ini 0,797
+  (model 10 fitur 0,966), dan pada audio YouTube hasilnya lebih buruk lagi karena nilai ekstraksi
+  berbeda dari nilai Spotify yang dipakai saat pelatihan.
 - Model hanya mengenal 3 genre. Lagu bergenre lain sering tetap diprediksi dengan peluang tinggi
   (misalnya lagu pop banyak masuk salsa), sehingga ambang keyakinan hanya menyaring sebagian.
   Kolom "Genre di dataset" ditampilkan sebagai pembanding.

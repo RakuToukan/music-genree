@@ -1,4 +1,4 @@
-"""Combine extracted and dataset features, then predict genres with the saved model."""
+"""Combine extracted and dataset features, then predict genres with the saved models."""
 import joblib
 import numpy as np
 import pandas as pd
@@ -6,6 +6,7 @@ import pandas as pd
 UNSURE_LABEL = "Tidak yakin / di luar 3 genre"
 SOURCE_EXTRACTED = "ekstraksi + dataset"
 SOURCE_DATASET = "fitur dataset"
+SOURCE_AUDIO_ONLY = "3 fitur audio (tidak ada di dataset)"
 
 # Features that cannot be computed from audio, so they always come from the matched dataset row.
 DATASET_FEATURES = ["danceability", "energy", "speechiness", "acousticness",
@@ -17,22 +18,23 @@ def load_bundle(path):
 
 
 def build_feature_table(videos, matcher, extract, on_progress=None):
-    """Return (table of matched songs with 10 features, list of videos not found in the dataset).
+    """Return (table of processed songs, list of videos that could not be processed).
 
-    extract(url, duration_s) returns (tempo, loudness) or None; on failure the dataset values are used.
+    Matched songs get 7 features from the dataset plus tempo, loudness, and duration from the
+    video (dataset values when extraction fails). Unmatched songs are kept with only the 3 audio
+    features; they are dropped only if extraction fails too.
+    extract(url, duration_s) returns (tempo, loudness) or None.
     """
-    rows, not_found = [], []
+    rows, failed = [], []
     for i, video in enumerate(videos, start=1):
         match = matcher.match(video.title, video.channel)
-        if match is None:
-            not_found.append(video)
-        else:
+        extracted = extract(video.url, video.duration_s)
+        row = {"judul_video": video.title, "url": video.url}
+
+        if match is not None:
             song, score = match
-            extracted = extract(video.url, video.duration_s)
             tempo, loudness = extracted if extracted else (song["tempo"], song["loudness"])
-            row = {
-                "judul_video": video.title,
-                "url": video.url,
+            row.update({
                 "lagu_dataset": song["track_name"],
                 "artis_dataset": song["artists"].replace(";", ", "),
                 "skor_cocok": score,
@@ -45,29 +47,51 @@ def build_feature_table(videos, matcher, extract, on_progress=None):
                 "tempo_dataset": song["tempo"],
                 "loudness_dataset": song["loudness"],
                 "duration_ms_dataset": song["duration_ms"],
-            }
+            })
             rows.append(row)
+        elif extracted and video.duration_s:
+            tempo, loudness = extracted
+            row.update({
+                "artis_dataset": video.channel,
+                "loudness": loudness,
+                "tempo": tempo,
+                "duration_ms": video.duration_s * 1000,
+                "sumber_fitur": SOURCE_AUDIO_ONLY,
+            })
+            rows.append(row)
+        else:
+            failed.append(video)
+
         if on_progress:
             on_progress(i, len(videos), video.title)
-    return pd.DataFrame(rows), not_found
+    return pd.DataFrame(rows), failed
 
 
-def predict_genres(bundle, table, threshold):
-    """Add predicted genre and probability; low-confidence songs get UNSURE_LABEL."""
-    pipeline = bundle["pipeline"]
-    proba = pipeline.predict_proba(table[bundle["features"]])
-    classes = np.asarray(pipeline.classes_)
+def predict_genres(full_bundle, audio_bundle, table, threshold):
+    """Predict with the 10-feature model for matched songs and the 3-feature model for the rest.
+
+    Low-confidence songs get UNSURE_LABEL.
+    """
     result = table.copy()
-    for j, genre in enumerate(classes):
-        result[f"peluang_{genre}"] = proba[:, j]
-    result["peluang"] = proba.max(axis=1)
-    result["genre_prediksi"] = np.where(result["peluang"] >= threshold,
-                                        classes[proba.argmax(axis=1)], UNSURE_LABEL)
+    result["peluang"] = np.nan
+    result["genre_prediksi"] = None
+    audio_only = result["sumber_fitur"] == SOURCE_AUDIO_ONLY
+    for bundle, mask in [(full_bundle, ~audio_only), (audio_bundle, audio_only)]:
+        if not mask.any():
+            continue
+        pipeline = bundle["pipeline"]
+        proba = pipeline.predict_proba(result.loc[mask, bundle["features"]])
+        classes = np.asarray(pipeline.classes_)
+        for j, genre in enumerate(classes):
+            result.loc[mask, f"peluang_{genre}"] = proba[:, j]
+        result.loc[mask, "peluang"] = proba.max(axis=1)
+        result.loc[mask, "genre_prediksi"] = np.where(
+            proba.max(axis=1) >= threshold, classes[proba.argmax(axis=1)], UNSURE_LABEL)
     return result
 
 
 def extraction_error(table):
-    """Mean absolute difference between extracted and dataset values, for songs whose audio was processed."""
+    """Mean absolute difference between extracted and dataset values, for matched songs whose audio was processed."""
     done = table[table["sumber_fitur"] == SOURCE_EXTRACTED]
     if done.empty:
         return None
