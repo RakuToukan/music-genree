@@ -1,22 +1,28 @@
-# Pengelompok Genre Musik dari Playlist YouTube
+# Pengelompok Karakter Musik dari Playlist YouTube
 
-Aplikasi Streamlit yang mengelompokkan lagu dari playlist YouTube ke genre classical, grindcore,
-atau salsa menggunakan model Random Forest terbaik dari Notebook 2.
+Aplikasi Streamlit yang mengelompokkan lagu dari playlist YouTube berdasarkan karakter musik
+(genre terdekat: classical, grindcore, atau salsa) dan mood, menggunakan model Random Forest
+terbaik dari Notebook 2.
 
 ## Cara kerja
 
 1. Judul, channel, dan durasi video dibaca dari playlist dengan `yt-dlp`.
-2. Judul dibersihkan lalu dicocokkan ke Spotify Tracks Dataset (`data/lookup.parquet`).
-3. Untuk lagu yang cocok (model 10 fitur, `model/model_terbaik.joblib`):
-   - `duration_ms` diambil dari durasi video;
-   - `tempo` (librosa) dan `loudness` (LUFS, pyloudnorm) dihitung dari potongan audio 60 detik;
-   - tujuh fitur lain diambil dari dataset.
-   Jika ekstraksi audio gagal, tempo dan loudness memakai nilai dataset.
-4. Lagu yang tidak ada di dataset diprediksi dengan model cadangan yang hanya memakai tempo,
-   loudness, dan durasi (`model/model_3fitur.joblib`). Lagu dilewati hanya jika tidak ada di
-   dataset dan audionya juga gagal diunduh.
-5. Model memprediksi genre. Lagu dengan peluang di bawah ambang diberi label
-   "Tidak yakin / di luar 3 genre".
+2. Fitur audio dicari dengan urutan berikut:
+   1. **Dataset.** Judul dibersihkan lalu dicocokkan ke Spotify Tracks Dataset
+      (`data/lookup.parquet`). Tujuh fitur dari dataset; `tempo` (librosa) dan `loudness`
+      (LUFS, pyloudnorm) dari potongan audio 60 detik, atau dari dataset jika ekstraksi gagal;
+      `duration_ms` dari durasi video.
+   2. **ReccoBeats.** Jika tidak ada di dataset, judul dicari di API ReccoBeats
+      (`https://api.reccobeats.com/v1`, tanpa API key) dan disaring berdasarkan nama artis.
+      Kesepuluh fitur diambil dari sana.
+   3. **Audio saja.** Jika tidak ditemukan di keduanya, dipakai model cadangan 3 fitur
+      (`model/model_3fitur.joblib`) dengan tempo, loudness, dan durasi dari audio.
+   Lagu dilewati hanya jika ketiganya gagal.
+3. Setiap lagu diberi genre terdekat (tanpa ambang) dengan label karakter:
+   classical → Tenang / akustik, grindcore → Keras / agresif, salsa → Ceria / dansa.
+4. Mood dihitung dari valence dan energy (model sirkumpleks Russell, batas 0,5): Senang /
+   bersemangat, Santai / damai, Sedih / melankolis, Tegang / marah. Mood tidak tersedia untuk lagu
+   yang hanya punya fitur audio.
 
 ## Menjalankan di komputer sendiri
 
@@ -57,12 +63,14 @@ versi di `requirements.txt` agar sama.
 
 ## Batasan
 
-- Lagu yang tidak ada di dataset hanya diprediksi dari 3 fitur. Akurasi uji model ini 0,797
+- ReccoBeats tidak mencantumkan batas permintaan, dan dokumentasinya tidak menyatakan nilainya
+  setara Spotify (pada lagu yang dicek, nilainya identik). Pencarian bisa memilih versi lagu lain
+  dengan judul dan artis sama (live, remix).
+- Lagu yang tidak ditemukan di dataset maupun ReccoBeats hanya diprediksi dari 3 fitur. Akurasi uji model ini 0,797
   (model 10 fitur 0,966), dan pada audio YouTube hasilnya lebih buruk lagi karena nilai ekstraksi
   berbeda dari nilai Spotify yang dipakai saat pelatihan.
-- Model hanya mengenal 3 genre. Lagu bergenre lain sering tetap diprediksi dengan peluang tinggi
-  (misalnya lagu pop banyak masuk salsa), sehingga ambang keyakinan hanya menyaring sebagian.
-  Kolom "Genre di dataset" ditampilkan sebagai pembanding.
+- Label karakter adalah genre terdekat, bukan pengukuran mood sungguhan: lagu pop yang paling
+  mirip salsa berlabel "Ceria / dansa".
 - Nilai ekstraksi berbeda dari nilai Spotify: tempo librosa bisa setengah atau dua kali lipat,
   dan loudness YouTube umumnya lebih rendah karena YouTube menormalkan volume. Selisihnya
   ditampilkan di bagian "Kualitas ekstraksi audio".
