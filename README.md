@@ -7,16 +7,15 @@ terbaik dari Notebook 2.
 ## Cara kerja
 
 1. Judul, channel, dan durasi video dibaca dari playlist dengan `yt-dlp`.
-2. Fitur audio dicari dengan urutan berikut:
+2. Fitur audio dicari dengan urutan berikut, tanpa mengunduh audio:
    1. **Dataset.** Judul dibersihkan lalu dicocokkan ke Spotify Tracks Dataset
-      (`data/lookup.parquet`). Tujuh fitur dari dataset; `tempo` (librosa) dan `loudness`
-      (LUFS, pyloudnorm) dari potongan audio 60 detik, atau dari dataset jika ekstraksi gagal;
-      `duration_ms` dari durasi video.
+      (`data/lookup.parquet`); kesepuluh fitur diambil dari dataset.
    2. **ReccoBeats.** Jika tidak ada di dataset, judul dicari di API ReccoBeats
       (`https://api.reccobeats.com/v1`, tanpa API key) dan disaring berdasarkan nama artis.
       Kesepuluh fitur diambil dari sana.
-   3. **Audio saja.** Jika tidak ditemukan di keduanya, dipakai model cadangan 3 fitur
-      (`model/model_3fitur.joblib`) dengan tempo, loudness, dan durasi dari audio.
+   3. **Deezer.** Jika tidak ditemukan di keduanya, tempo (`bpm`), loudness (`gain`), dan durasi
+      diambil dari API Deezer (`https://api.deezer.com`, tanpa API key) untuk model cadangan
+      3 fitur (`model/model_3fitur.joblib`).
    Lagu dilewati hanya jika ketiganya gagal.
 3. Setiap lagu diberi genre terdekat (tanpa ambang) dengan label karakter:
    classical → Tenang / akustik, grindcore → Keras / agresif, salsa → Ceria / dansa.
@@ -35,9 +34,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Aplikasi terbuka di http://localhost:8501. Aplikasi memakai ffmpeg sistem jika terpasang; jika tidak,
-dipakai ffmpeg bawaan paket `imageio-ffmpeg`. Di Streamlit Cloud, ffmpeg sistem dipasang lewat
-`packages.txt`.
+Aplikasi terbuka di http://localhost:8501.
 
 ## Memperbarui model
 
@@ -67,15 +64,9 @@ versi di `requirements.txt` agar sama.
 - ReccoBeats tidak mencantumkan batas permintaan, dan dokumentasinya tidak menyatakan nilainya
   setara Spotify (pada lagu yang dicek, nilainya identik). Pencarian bisa memilih versi lagu lain
   dengan judul dan artis sama (live, remix).
-- Lagu yang tidak ditemukan di dataset maupun ReccoBeats hanya diprediksi dari 3 fitur. Akurasi uji model ini 0,797
-  (model 10 fitur 0,966), dan pada audio YouTube hasilnya lebih buruk lagi karena nilai ekstraksi
-  berbeda dari nilai Spotify yang dipakai saat pelatihan.
+- Lagu yang tidak ditemukan di dataset maupun ReccoBeats hanya diprediksi dari 3 fitur Deezer.
+  Nilai `gain` Deezer tidak dihitung dengan cara yang sama seperti loudness Spotify, dan sebagian
+  lagu tidak punya nilai bpm. Akurasi uji model ini 0,797 (model 10 fitur 0,966), dan pada data
+  Deezer hasilnya bisa lebih buruk karena nilainya berbeda dari nilai Spotify saat pelatihan.
 - Label karakter adalah genre terdekat, bukan pengukuran mood sungguhan: lagu pop yang paling
   mirip salsa berlabel "Ceria / dansa".
-- Nilai ekstraksi berbeda dari nilai Spotify: tempo librosa bisa setengah atau dua kali lipat,
-  dan loudness YouTube umumnya lebih rendah karena YouTube menormalkan volume. Selisihnya
-  ditampilkan di bagian "Kualitas ekstraksi audio".
-- Sebagian video tidak bisa diunduh (dibatasi wilayah atau pemilik). Lagu ini memakai tempo dan
-  loudness dari dataset.
-- Mengunduh audio YouTube bertentangan dengan ketentuan layanan YouTube; aplikasi ini hanya untuk
-  keperluan akademik.

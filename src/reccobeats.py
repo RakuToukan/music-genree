@@ -45,7 +45,7 @@ def _best_match(tracks, artist, song):
         names = [normalize(a["name"]) for a in track.get("artists", [])]
         if not any(fuzz.partial_ratio(wanted_artist, name) >= ARTIST_THRESHOLD for name in names):
             continue
-        score = fuzz.token_sort_ratio(wanted_song, normalize(track["trackTitle"]))
+        score = fuzz.token_set_ratio(wanted_song, normalize(track["trackTitle"]))  # ignores "(feat. ...)"
         if score > best_score:
             best, best_score = track, score
     return best

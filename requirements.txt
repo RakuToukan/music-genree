@@ -5,10 +5,7 @@ pyarrow==26.0.1
 # Harus sama dengan versi saat model_terbaik.joblib disimpan.
 scikit-learn==1.10.0
 joblib==1.6.0
-librosa==1.0.1
-pyloudnorm==0.2.0
 rapidfuzz==3.14.7
-imageio-ffmpeg==0.8.2
 requests==2.34.2
-# Sengaja tanpa versi: yt-dlp harus selalu terbaru agar tetap bisa membaca YouTube.
+# Untuk membaca daftar video playlist (tanpa mengunduh audio). Sengaja tanpa versi agar selalu terbaru.
 yt-dlp
