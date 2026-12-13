@@ -1,0 +1,177 @@
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from src.audio_features import extract_tempo_loudness
+from src.matching import MATCH_THRESHOLD, TrackMatcher
+from src.playlist import MAX_VIDEOS, PlaylistError, fetch_playlist
+from src.predict import (SOURCE_EXTRACTED, UNSURE_LABEL, build_feature_table, extraction_error,
+                         load_bundle, predict_genres)
+
+APP_DIR = Path(__file__).parent
+
+st.set_page_config(page_title="Pengelompok Genre Playlist", page_icon=":musical_note:", layout="wide")
+
+
+@st.cache_resource(show_spinner="Memuat model dan dataset...")
+def load_resources():
+    bundle = load_bundle(APP_DIR / "model" / "model_terbaik.joblib")
+    matcher = TrackMatcher(pd.read_parquet(APP_DIR / "data" / "lookup.parquet"))
+    return bundle, matcher
+
+
+@st.cache_data(show_spinner=False, max_entries=1000)
+def cached_extract(url, duration_s):
+    return extract_tempo_loudness(url, duration_s)
+
+
+def skip_extract(url, duration_s):
+    return None
+
+
+def youtube_api_key():
+    try:
+        return st.secrets.get("YOUTUBE_API_KEY")
+    except FileNotFoundError:  # no secrets.toml when running locally
+        return None
+
+
+bundle, matcher = load_resources()
+
+with st.sidebar:
+    st.header("Model")
+    st.write(f"**{bundle['name']}**")
+    col1, col2 = st.columns(2)
+    col1.metric("Akurasi uji", f"{bundle['test_accuracy']:.3f}")
+    col2.metric("Macro-F1 uji", f"{bundle['test_macro_f1']:.3f}")
+    st.write("Genre yang dikenali: " + ", ".join(bundle["genres"]))
+
+    st.header("Pengaturan")
+    threshold = st.slider(
+        "Ambang keyakinan", 0.34, 0.95, 0.60, 0.01,
+        help="Lagu dengan peluang tertinggi di bawah ambang diberi label tidak yakin.",
+    )
+    use_audio = st.toggle(
+        "Ekstraksi tempo dan loudness dari audio", value=True,
+        help="Jika dimatikan, tempo dan loudness memakai nilai dataset sehingga proses jauh lebih cepat.",
+    )
+    limit = st.number_input("Maksimal video diproses", 1, MAX_VIDEOS, 20)
+
+st.title("Pengelompok Genre Musik dari Playlist YouTube")
+st.caption(
+    "Tempel link playlist YouTube. Lagu dicocokkan ke Spotify Tracks Dataset, lalu genrenya "
+    "diprediksi dengan model terbaik dari penelitian. Aplikasi ini hanya untuk keperluan akademik."
+)
+
+url = st.text_input("Link playlist YouTube", placeholder="https://www.youtube.com/playlist?list=...")
+
+if st.button("Proses", type="primary", disabled=not url.strip()):
+    progress = st.progress(0.0, text="Membaca playlist...")
+    try:
+        videos = fetch_playlist(url.strip(), int(limit), youtube_api_key())
+    except PlaylistError as err:
+        progress.empty()
+        st.error(str(err))
+        st.stop()
+
+    def show_progress(i, total, title):
+        progress.progress(i / total, text=f"Memproses {i}/{total}: {title}")
+
+    table, not_found = build_feature_table(
+        videos, matcher, cached_extract if use_audio else skip_extract, show_progress
+    )
+    progress.empty()
+    st.session_state["table"] = table
+    st.session_state["not_found"] = not_found
+
+table = st.session_state.get("table")
+if table is not None:
+    not_found = st.session_state["not_found"]
+    total = len(table) + len(not_found)
+
+    if not_found:
+        st.warning(
+            f"{len(not_found)} dari {total} lagu tidak ditemukan di dataset sehingga tidak diproses."
+        )
+        with st.expander("Daftar lagu yang tidak ditemukan"):
+            st.dataframe(
+                pd.DataFrame([{"Judul video": v.title, "Channel": v.channel, "Link": v.url}
+                              for v in not_found]),
+                column_config={"Link": st.column_config.LinkColumn(display_text="Buka")},
+                hide_index=True, use_container_width=True,
+            )
+    if table.empty:
+        st.error("Tidak ada satu pun lagu di playlist ini yang ditemukan di dataset.")
+        st.stop()
+
+    result = predict_genres(bundle, table, threshold)
+    st.success(f"{len(result)} dari {total} lagu berhasil dikelompokkan.")
+
+    st.subheader("Jumlah lagu per genre")
+    st.bar_chart(result["genre_prediksi"].value_counts(), horizontal=True)
+
+    columns = {
+        "judul_video": "Judul video",
+        "lagu_dataset": "Lagu di dataset",
+        "artis_dataset": "Artis",
+        "peluang": "Peluang",
+        "genre_dataset": "Genre di dataset",
+        "sumber_fitur": "Sumber fitur",
+        "url": "Link",
+    }
+    column_config = {
+        "Peluang": st.column_config.ProgressColumn(min_value=0.0, max_value=1.0, format="%.2f"),
+        "Link": st.column_config.LinkColumn(display_text="Buka"),
+    }
+    groups = [g for g in [*bundle["genres"], UNSURE_LABEL] if (result["genre_prediksi"] == g).any()]
+    for tab, genre in zip(st.tabs([f"{g} ({(result['genre_prediksi'] == g).sum()})" for g in groups]),
+                          groups):
+        with tab:
+            rows = result[result["genre_prediksi"] == genre].sort_values("peluang", ascending=False)
+            st.dataframe(rows[list(columns)].rename(columns=columns), column_config=column_config,
+                         hide_index=True, use_container_width=True)
+
+    error = extraction_error(result)
+    st.subheader("Kualitas ekstraksi audio")
+    if error is None:
+        st.info("Tidak ada lagu yang diekstraksi dari audio; tempo dan loudness memakai nilai dataset.")
+    else:
+        st.caption(
+            f"Selisih rata-rata (MAE) nilai ekstraksi terhadap nilai Spotify di dataset, "
+            f"dari {error['n']} lagu yang audionya berhasil diproses."
+        )
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Tempo", f"{error['tempo']:.1f} BPM")
+        c2.metric("Loudness", f"{error['loudness']:.2f} dB")
+        c3.metric("Durasi", f"{error['durasi_detik']:.1f} detik")
+        failed = (result["sumber_fitur"] != SOURCE_EXTRACTED).sum()
+        if use_audio and failed:
+            st.caption(f"{failed} lagu gagal diekstraksi dan memakai tempo dan loudness dari dataset.")
+
+    st.download_button(
+        "Unduh hasil (CSV)",
+        result.drop(columns=["tempo_dataset", "loudness_dataset", "duration_ms_dataset"])
+              .to_csv(index=False).encode("utf-8"),
+        file_name="hasil_genre_playlist.csv", mime="text/csv",
+    )
+
+with st.expander("Tentang aplikasi"):
+    st.markdown(f"""
+**Sumber fitur.** Model membutuhkan 10 fitur audio Spotify.
+- `duration_ms` diambil dari durasi video YouTube.
+- `tempo` (librosa) dan `loudness` (LUFS, pyloudnorm) dihitung dari potongan audio 60 detik.
+  Jika ekstraksi gagal, nilainya diambil dari dataset.
+- Tujuh fitur lain (danceability, energy, speechiness, acousticness, instrumentalness, liveness,
+  valence) tidak bisa dihitung dari audio, sehingga diambil dari lagu yang cocok di dataset.
+
+**Pencocokan.** Judul video dibersihkan (misalnya "(Official Video)" dihapus), lalu dicocokkan ke
+judul + artis di dataset. Lagu dengan skor kemiripan di bawah {MATCH_THRESHOLD} dianggap tidak
+ditemukan dan tidak diproses.
+
+**Batasan.** Model hanya mengenal genre {", ".join(bundle["genres"])}, jadi lagu bergenre lain
+tetap dimasukkan ke salah satunya, sering dengan peluang tinggi. Ambang keyakinan hanya menyaring
+sebagian ke label "{UNSURE_LABEL}"; bandingkan dengan kolom "Genre di dataset". Tempo hasil librosa
+kadang setengah atau dua kali tempo sebenarnya, loudness YouTube biasanya lebih rendah karena
+volumenya dinormalkan, dan video bisa berbeda versi dengan rekaman di Spotify.
+""")
