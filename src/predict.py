@@ -23,13 +23,18 @@ def build_feature_table(videos, matcher, extract, on_progress=None):
     Matched songs get 7 features from the dataset plus tempo, loudness, and duration from the
     video (dataset values when extraction fails). Unmatched songs are kept with only the 3 audio
     features; they are dropped only if extraction fails too.
-    extract(url, duration_s) returns (tempo, loudness) or None.
+    extract(url, duration_s) returns (tempo, loudness), returns None when extraction is turned
+    off, or raises an exception whose message is kept as the failure reason.
     """
     rows, failed = [], []
     for i, video in enumerate(videos, start=1):
         match = matcher.match(video.title, video.channel)
-        extracted = extract(video.url, video.duration_s)
-        row = {"judul_video": video.title, "url": video.url}
+        reason = None
+        try:
+            extracted = extract(video.url, video.duration_s)
+        except Exception as err:
+            extracted, reason = None, str(err)
+        row = {"judul_video": video.title, "url": video.url, "alasan_gagal_ekstraksi": reason}
 
         if match is not None:
             song, score = match
@@ -60,7 +65,7 @@ def build_feature_table(videos, matcher, extract, on_progress=None):
             })
             rows.append(row)
         else:
-            failed.append(video)
+            failed.append((video, reason))
 
         if on_progress:
             on_progress(i, len(videos), video.title)

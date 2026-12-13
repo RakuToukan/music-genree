@@ -102,8 +102,9 @@ if table is not None:
         )
         with st.expander("Daftar lagu yang tidak bisa diproses"):
             st.dataframe(
-                pd.DataFrame([{"Judul video": v.title, "Channel": v.channel, "Link": v.url}
-                              for v in failed]),
+                pd.DataFrame([{"Judul video": v.title, "Channel": v.channel,
+                               "Alasan": reason or "Ekstraksi audio dimatikan", "Link": v.url}
+                              for v, reason in failed]),
                 column_config={"Link": st.column_config.LinkColumn(display_text="Buka")},
                 hide_index=True, use_container_width=True,
             )
@@ -162,6 +163,17 @@ if table is not None:
         fallback = (result["sumber_fitur"] == "fitur dataset").sum()
         if use_audio and fallback:
             st.caption(f"{fallback} lagu gagal diekstraksi dan memakai tempo dan loudness dari dataset.")
+
+    reasons = pd.concat([result["alasan_gagal_ekstraksi"].dropna(),
+                         pd.Series([r for _, r in failed if r], dtype=object)])
+    if not reasons.empty:
+        with st.expander(f"Alasan ekstraksi audio gagal ({len(reasons)} lagu)"):
+            st.dataframe(reasons.value_counts().rename_axis("Alasan").reset_index(name="Jumlah lagu"),
+                         hide_index=True, use_container_width=True)
+            if reasons.str.contains("bot|Sign in", case=False).any():
+                st.caption("YouTube meminta verifikasi bot. Ini biasanya terjadi di server cloud karena "
+                           "YouTube memblokir alamat IP pusat data; jalankan aplikasi di komputer "
+                           "sendiri agar ekstraksi audio berfungsi.")
 
     st.download_button(
         "Unduh hasil (CSV)",
