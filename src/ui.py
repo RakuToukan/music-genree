@@ -236,3 +236,71 @@ def sidebar(bundle, genres):
 def footer():
     html('<div class="km-footer">Karakter Musik • Analisis playlist YouTube • Hanya untuk keperluan '
          'akademik</div>')
+
+
+def playlist_map(result, genres):
+    """Interactive 2D map: x = energy (calm -> hard), y = valence (sad -> cheerful).
+
+    The axes are the same two Spotify features behind the mood label, so the four quadrants are the
+    four moods. Colour and shape show the character predicted by the model. Returns (chart, number of
+    songs left out because they have no energy/valence)."""
+    import altair as alt
+    import pandas as pd
+
+    data = result.dropna(subset=["energy", "valence"]).copy()
+    hidden = len(result) - len(data)
+    if data.empty:
+        return None, hidden
+    data["karakter_nama"] = data["genre_prediksi"].map(lambda g: CHARACTER_STYLE.get(g, {}).get("name", g))
+    data["lagu"] = data["lagu_dikenali"].fillna("-")
+    for column, source in [("kemiripan", "peluang"), ("energy_r", "energy"), ("valence_r", "valence")]:
+        data[column] = data[source].map(lambda v: decimal(v, 2))
+
+    names = [CHARACTER_STYLE[g]["name"] for g in genres if g in CHARACTER_STYLE]
+    colors = [CHARACTER_STYLE[g]["bar"] for g in genres if g in CHARACTER_STYLE]
+    axis = dict(grid=False, labelColor="#5B6178", titleColor="#14142B", titleFontWeight=600,
+                titleFont="Poppins", labelFont="Poppins", tickCount=5)
+
+    quadrants = pd.DataFrame([
+        {"x": 0.97, "y": 0.97, "label": "Senang / bersemangat", "align": "right", "baseline": "top"},
+        {"x": 0.03, "y": 0.97, "label": "Santai / damai", "align": "left", "baseline": "top"},
+        {"x": 0.03, "y": 0.03, "label": "Sedih / melankolis", "align": "left", "baseline": "bottom"},
+        {"x": 0.97, "y": 0.03, "label": "Tegang / marah", "align": "right", "baseline": "bottom"},
+    ])
+    labels = alt.layer(*[
+        alt.Chart(quadrants.iloc[[i]]).mark_text(
+            align=row["align"], baseline=row["baseline"], fontSize=12, font="Poppins",
+            color="#9AA0B4", fontWeight=600).encode(x="x:Q", y="y:Q", text="label:N")
+        for i, row in quadrants.iterrows()
+    ])
+    midlines = alt.Chart(pd.DataFrame({"v": [0.5]})).mark_rule(color="#D5D5E3", strokeDash=[4, 4])
+    rules = midlines.encode(x="v:Q") + midlines.encode(y="v:Q")
+
+    points = alt.Chart(data).mark_point(filled=True, size=280, opacity=0.9, stroke="#FFFFFF",
+                                        strokeWidth=1.2).encode(
+        x=alt.X("energy:Q", scale=alt.Scale(domain=[0, 1]),
+                axis=alt.Axis(title="Tenang  ←  energy  →  Keras", **axis)),
+        y=alt.Y("valence:Q", scale=alt.Scale(domain=[0, 1]),
+                axis=alt.Axis(title="Sedih  ←  valence  →  Ceria", **axis)),
+        color=alt.Color("karakter_nama:N", scale=alt.Scale(domain=names, range=colors),
+                        legend=alt.Legend(title="Karakter", orient="top", labelFont="Poppins",
+                                          titleFont="Poppins", symbolSize=160, labelFontSize=13)),
+        shape=alt.Shape("karakter_nama:N", scale=alt.Scale(domain=names,
+                                                           range=["circle", "triangle-up", "diamond"]),
+                        legend=None),
+        href="url:N",
+        tooltip=[
+            alt.Tooltip("judul_video:N", title="Judul video"),
+            alt.Tooltip("lagu:N", title="Lagu dikenali"),
+            alt.Tooltip("artis:N", title="Artis"),
+            alt.Tooltip("karakter_nama:N", title="Karakter"),
+            alt.Tooltip("mood:N", title="Mood"),
+            alt.Tooltip("kemiripan:N", title="Kemiripan"),
+            alt.Tooltip("energy_r:N", title="Energy"),
+            alt.Tooltip("valence_r:N", title="Valence"),
+            alt.Tooltip("sumber_fitur:N", title="Sumber fitur"),
+        ],
+    )
+    chart = (rules + labels + points).properties(height=520).configure_view(
+        stroke="#E3E3EE", fill="#FFFFFF").configure(background="transparent")
+    return chart, hidden

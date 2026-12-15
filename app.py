@@ -191,6 +191,20 @@ else:
         right.caption(f"{len(result) - len(moods)} lagu hanya punya tempo, loudness, dan durasi, jadi mood-nya tidak "
                       "bisa dihitung.")
 
+    ui.section("Peta playlist",
+               "Setiap titik adalah satu lagu: makin ke kanan makin keras, makin ke kiri makin tenang, "
+               "makin ke atas makin ceria, makin ke bawah makin sedih. Arahkan kursor ke titik untuk "
+               "melihat datanya, klik untuk membuka videonya.")
+    chart, hidden = ui.playlist_map(result, GENRES)
+    if chart is None:
+        ui.banner("info", "Peta belum bisa ditampilkan",
+                  "Lagu-lagu ini tidak punya nilai energy dan valence.")
+    else:
+        st.altair_chart(chart, width="stretch")
+        if hidden:
+            st.caption(f"{hidden} lagu tidak ditampilkan karena hanya punya tempo, loudness, dan durasi "
+                       "(tanpa energy dan valence).")
+
     ui.section("Daftar lagu", "Hasil dikelompokkan menurut karakter musik.")
     columns = {
         "judul_video": "Judul video",
