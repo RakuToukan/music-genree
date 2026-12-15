@@ -253,6 +253,9 @@ def playlist_map(result, genres):
         return None, hidden
     data["karakter_nama"] = data["genre_prediksi"].map(lambda g: CHARACTER_STYLE.get(g, {}).get("name", g))
     data["lagu"] = data["lagu_dikenali"].fillna("-")
+    # vega-tooltip renders a field named "image" as a picture above the other tooltip rows.
+    video_id = data["url"].str.extract(r"[?&]v=([\w-]{11})", expand=False)
+    data["image"] = "https://i.ytimg.com/vi/" + video_id + "/mqdefault.jpg"
     for column, source in [("kemiripan", "peluang"), ("energy_r", "energy"), ("valence_r", "valence")]:
         data[column] = data[source].map(lambda v: decimal(v, 2))
 
@@ -290,6 +293,7 @@ def playlist_map(result, genres):
                         legend=None),
         href="url:N",
         tooltip=[
+            alt.Tooltip("image:N", title="image"),
             alt.Tooltip("judul_video:N", title="Judul video"),
             alt.Tooltip("lagu:N", title="Lagu dikenali"),
             alt.Tooltip("artis:N", title="Artis"),
