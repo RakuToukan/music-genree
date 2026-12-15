@@ -6,8 +6,8 @@ import streamlit as st
 from src.matching import MATCH_THRESHOLD, TrackMatcher
 from src import ui
 from src.playlist import MAX_VIDEOS, PlaylistError, fetch_playlist, playlist_id
-from src.deezer import find_track_audio
-from src.predict import (SOURCE_AUDIO_ONLY, SOURCE_ONLINE, build_feature_table, character_label,
+from src.deezer import find_artist_audio, find_track_audio
+from src.predict import (ESTIMATE_SOURCES, build_feature_table, character_label,
                          load_bundle, predict_genres)
 from src.reccobeats import find_track_features
 
@@ -45,6 +45,18 @@ def lookup_online(artist, song):
 def lookup_deezer(artist, song):
     try:
         return _cached_deezer(artist, song)
+    except Exception:
+        return None
+
+
+@st.cache_data(show_spinner=False, max_entries=1000, ttl=24 * 3600)
+def _cached_deezer_artist(artist):
+    return find_artist_audio(artist)
+
+
+def lookup_deezer_artist(artist):
+    try:
+        return _cached_deezer_artist(artist)
     except Exception:
         return None
 
@@ -87,7 +99,7 @@ ui.hero()
 col_input, col_button = st.columns([5, 1], vertical_alignment="bottom")
 url = col_input.text_input("Link playlist YouTube",
                            placeholder="https://www.youtube.com/playlist?list=...").strip()
-clicked = col_button.button("Proses", type="primary", disabled=not url, use_container_width=True)
+clicked = col_button.button("Proses", type="primary", disabled=not url, width="stretch")
 
 if clicked and not playlist_id(url):
     ui.html(f'<p style="color:#B91C1C;font-size:.85rem;margin:-.5rem 0 0">{ui.icon("alert", "#B91C1C", 16)} '
@@ -116,6 +128,7 @@ if clicked:
             videos, matcher,
             lookup_online=lookup_online if use_online else None,
             lookup_audio=lookup_deezer if use_deezer else None,
+            lookup_artist_audio=lookup_deezer_artist if use_deezer else None,
             on_progress=show_progress,
         )
         st.session_state["table"], st.session_state["failed"] = table, failed
@@ -143,11 +156,11 @@ else:
     failed = st.session_state["failed"]
     total = len(table) + len(failed)
     result = predict_genres(bundle, audio_bundle, table)
-    audio_only = int((result["sumber_fitur"] == SOURCE_AUDIO_ONLY).sum())
-    online = int((result["sumber_fitur"] == SOURCE_ONLINE).sum())
+    sources = result["sumber_fitur"].value_counts()
+    exact = int(sources.drop(list(ESTIMATE_SOURCES), errors="ignore").sum())
+    estimated = len(result) - exact
     ui.banner("success", f"{len(result)} lagu berhasil diproses",
-              f"Dari {total} video • Dataset: {len(result) - online - audio_only} • "
-              f"ReccoBeats: {online} • Deezer: {audio_only}")
+              f"Dari {total} video • {exact} dikenali langsung • {estimated} diperkirakan")
     if failed:
         reasons = sorted({(r or "Tidak diketahui") for _, r in failed})
         ui.banner("warning", f"{len(failed)} video tidak diproses", " • ".join(reasons[:3]))
@@ -156,12 +169,15 @@ else:
                 pd.DataFrame([{"Judul video": v.title, "Channel": v.channel,
                                "Alasan": reason, "Link": v.url} for v, reason in failed]),
                 column_config={"Link": st.column_config.LinkColumn(display_text="Buka")},
-                hide_index=True, use_container_width=True,
+                hide_index=True, width="stretch",
             )
-    if audio_only:
-        ui.banner("info", f"{audio_only} lagu hanya diprediksi dari tempo, loudness, dan durasi",
-                  f"Data dari Deezer; akurasi uji model 3 fitur {ui.decimal(audio_bundle['test_accuracy'], 3)} "
-                  "dan mood lagu ini tidak bisa dihitung.")
+    if estimated:
+        ui.banner("info", f"{estimated} lagu diperkirakan karena datanya tidak ditemukan",
+                  "Perkiraan diambil dari lagu lain artis yang sama atau dari lagu lain di playlist ini, "
+                  "jadi labelnya kurang pasti. Lihat kolom \"Sumber fitur\".")
+    with st.expander("Rincian sumber fitur"):
+        st.dataframe(sources.rename_axis("Sumber fitur").reset_index(name="Jumlah lagu"),
+                     hide_index=True, width="stretch")
 
     ui.section("Ringkasan playlist", f"Distribusi dari {len(result)} lagu yang berhasil dianalisis.")
     left, right = st.columns(2)
@@ -172,7 +188,7 @@ else:
     mood_counts = [(m, int((moods == m).sum())) for m in ui.MOOD_COLOR]
     right.markdown(ui.distribution_card("Mood", mood_counts, ui.MOOD_COLOR), unsafe_allow_html=True)
     if len(moods) < len(result):
-        right.caption(f"{len(result) - len(moods)} lagu hanya punya data Deezer, jadi mood-nya tidak "
+        right.caption(f"{len(result) - len(moods)} lagu hanya punya tempo, loudness, dan durasi, jadi mood-nya tidak "
                       "bisa dihitung.")
 
     ui.section("Daftar lagu", "Hasil dikelompokkan menurut karakter musik.")
@@ -199,7 +215,7 @@ else:
         with tab:
             rows = result[result["genre_prediksi"] == genre].sort_values("peluang", ascending=False)
             st.dataframe(rows.reindex(columns=list(columns)).rename(columns=columns),
-                         column_config=column_config, hide_index=True, use_container_width=True)
+                         column_config=column_config, hide_index=True, width="stretch")
             st.caption(f"Menampilkan {len(rows)} lagu {ui.CHARACTER_STYLE[genre]['name']}.")
 
     st.write("")
@@ -213,19 +229,24 @@ else:
 st.write("")
 with st.expander("Tentang aplikasi"):
     st.markdown(f"""
-**Sumber fitur.** Model membutuhkan 10 fitur audio Spotify. Aplikasi tidak mengunduh audio;
-untuk setiap video, fitur dicari berurutan:
-1. **Dataset.** Judul video dibersihkan (misalnya "(Official Video)" dihapus), lalu dicocokkan ke
-   judul + artis di Spotify Tracks Dataset (skor kemiripan minimal {MATCH_THRESHOLD}). Kesepuluh
-   fitur diambil dari dataset.
-2. **ReccoBeats.** Jika tidak ada di dataset, judul dicari di API ReccoBeats dan hasilnya disaring
-   berdasarkan nama artis. Kesepuluh fitur diambil dari sana dengan skala yang sama seperti Spotify.
-3. **Deezer.** Jika tidak ditemukan di keduanya, tempo (`bpm`), loudness (`gain`), dan durasi diambil
-   dari API Deezer, lalu diprediksi dengan model cadangan 3 fitur (akurasi uji
-   {ui.decimal(audio_bundle["test_accuracy"], 3)}, dibanding {ui.decimal(bundle["test_accuracy"], 3)}
-   untuk model 10 fitur).
+**Sumber fitur.** Model membutuhkan 10 fitur audio Spotify. Aplikasi tidak mengunduh audio.
+Judul video dibaca dalam beberapa bentuk ("Artis - Lagu", "Lagu - Artis", dan channel sebagai
+artis), lalu fitur dicari berurutan dari yang paling pasti:
+1. **Dataset Spotify.** Judul + artis dicocokkan ke Spotify Tracks Dataset (skor kemiripan minimal
+   {MATCH_THRESHOLD}); kesepuluh fitur diambil dari dataset.
+2. **ReccoBeats.** Kesepuluh fitur lagu tersebut dari API ReccoBeats (skala sama dengan Spotify).
+3. **Profil artis dataset.** Jika lagunya tidak ada tetapi artisnya ada di dataset, dipakai
+   rata-rata fitur lagu-lagu artis tersebut.
+4. **Deezer.** Tempo (`bpm`), loudness (`gain`), dan durasi lagu dari API Deezer, untuk model
+   cadangan 3 fitur (akurasi uji {ui.decimal(audio_bundle["test_accuracy"], 3)}, dibanding
+   {ui.decimal(bundle["test_accuracy"], 3)} untuk model 10 fitur).
+5. **Profil artis Deezer.** Rata-rata tempo, gain, dan durasi lagu-lagu artis di Deezer.
+6. **Perkiraan dari playlist.** Jika lagu dan artisnya tidak dikenal sama sekali, dipakai rata-rata
+   fitur lagu lain yang ditemukan di playlist yang sama, karena isi playlist biasanya sejenis.
+7. **Perkiraan kasar.** Jika tidak ada satu pun lagu di playlist yang dikenali, dipakai median tempo
+   dan loudness dataset dengan durasi video.
 
-Lagu dilewati hanya jika ketiga langkah gagal.
+Langkah 3, 5, 6, dan 7 adalah perkiraan, bukan data lagu itu sendiri.
 
 **Label karakter.** Model dilatih untuk 3 genre yang karakternya sangat berbeda, jadi setiap lagu
 diberi label sesuai genre terdekatnya: {"; ".join(f"{g} → {character_label(g)}" for g in bundle["genres"])}.

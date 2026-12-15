@@ -3,17 +3,20 @@
 ReccoBeats needs no API key. Its search only works on the song title, so results are filtered by
 artist name here.
 """
+import threading
 import time
 
 import requests
 from rapidfuzz import fuzz
 
-from .matching import normalize
+from .matching import artist_matches, normalize
 
 BASE_URL = "https://api.reccobeats.com/v1"
-TIMEOUT = 15
+TIMEOUT = 10
+MAX_ATTEMPTS = 5
+MAX_CONCURRENT = 2
+_slots = threading.Semaphore(MAX_CONCURRENT)
 TITLE_THRESHOLD = 80
-ARTIST_THRESHOLD = 85
 FEATURES = ["danceability", "energy", "speechiness", "acousticness", "instrumentalness",
             "liveness", "valence", "loudness", "tempo"]
 
@@ -42,8 +45,7 @@ def _best_match(tracks, artist, song):
     wanted_artist, wanted_song = normalize(artist), normalize(song)
     best, best_score = None, TITLE_THRESHOLD - 1
     for track in tracks:
-        names = [normalize(a["name"]) for a in track.get("artists", [])]
-        if not any(fuzz.partial_ratio(wanted_artist, name) >= ARTIST_THRESHOLD for name in names):
+        if not any(artist_matches(artist, a["name"]) for a in track.get("artists", [])):
             continue
         score = fuzz.token_set_ratio(wanted_song, normalize(track["trackTitle"]))  # ignores "(feat. ...)"
         if score > best_score:
@@ -52,10 +54,19 @@ def _best_match(tracks, artist, song):
 
 
 def _get(path, params):
-    for attempt in range(3):
-        response = requests.get(BASE_URL + path, params=params, timeout=TIMEOUT)
-        if response.status_code == 429:  # rate limited: wait as instructed, then retry
-            time.sleep(min(float(response.headers.get("Retry-After", 2)), 10))
+    # ReccoBeats rate-limits bursts, so at most MAX_CONCURRENT requests run at once and a 429 is
+    # retried after the server's Retry-After delay.
+    response = None
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            with _slots:
+                response = requests.get(BASE_URL + path, params=params, timeout=TIMEOUT)
+        except requests.Timeout:
+            if attempt == MAX_ATTEMPTS - 1:
+                raise
+            continue
+        if response.status_code == 429:
+            time.sleep(min(float(response.headers.get("Retry-After") or 1 + attempt), 10))
             continue
         if response.status_code == 404:
             return {}
